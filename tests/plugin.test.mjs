@@ -686,3 +686,48 @@ test('tsc --noEmit rejects invalid @kidthales/pgmmv-types usage under checkJs', 
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+test('buildPlugin defaults trailingComma to none when .prettierrc is absent', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pgmmv-build-no-prettierrc-'));
+  try {
+    fs.writeFileSync(
+      path.join(tempRoot, 'package.json'),
+      JSON.stringify({ name: '@kidthales/no-prettierrc-plugin', version: '0.1.0' }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tempRoot, 'plugin.js'),
+      [
+        '(function () {',
+        '  function execActionWithManyParameters(firstLongParameterName, secondLongParameterName, thirdLongParameterName, fourthLongParameterName) {',
+        '    var a = firstLongParameterName + secondLongParameterName;',
+        '    var b = thirdLongParameterName + fourthLongParameterName;',
+        '    return a + b;',
+        '  }',
+        '  return { execActionWithManyParameters: execActionWithManyParameters };',
+        '})();',
+        ''
+      ].join('\n'),
+      'utf8'
+    );
+
+    const outPath = await buildPlugin({ rootDir: tempRoot, cwd: tempRoot });
+    const built = fs.readFileSync(outPath, 'utf8');
+
+    assert.match(built, /fourthLongParameterName\r?\n\s*\)/);
+    assert.doesNotMatch(built, /,\s*\)/);
+
+    const eslintResult = spawnSync(process.execPath, [eslintBin, '--stdin', '--stdin-filename', 'plugin.js'], {
+      cwd: ROOT,
+      input: built,
+      encoding: 'utf8'
+    });
+    assert.equal(
+      eslintResult.status,
+      0,
+      `ESLint (ecmaVersion: 5) must accept built bundle:\n${eslintResult.stdout}${eslintResult.stderr}`
+    );
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});

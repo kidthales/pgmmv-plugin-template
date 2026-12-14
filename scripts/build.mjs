@@ -185,6 +185,7 @@ export async function buildPlugin(options = {}) {
   const stripped = stripComments(source);
   const prettierConfig = await prettier.resolveConfig(inputPath);
   const formatted = await prettier.format(stripped, {
+    trailingComma: 'none',
     ...(prettierConfig ?? {}),
     filepath: inputPath
   });
