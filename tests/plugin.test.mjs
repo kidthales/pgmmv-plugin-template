@@ -215,7 +215,7 @@ test('buildPlugin emits default unscoped dist filename from package.json metadat
 
     const outPath = await buildPlugin({ rootDir: tempRoot, cwd: tempRoot });
     assert.equal(path.basename(outPath), 'sample-plugin-v1.2.3.js');
-    assert.equal(path.dirname(outPath), path.join(tempRoot, 'dist'));
+    assert.equal(path.dirname(outPath), path.join(fs.realpathSync(tempRoot), 'dist'));
 
     const built = fs.readFileSync(outPath, 'utf8');
     assert.match(built, /@license MIT/);
