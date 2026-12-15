@@ -16,6 +16,11 @@ const pluginSource = fs.readFileSync(pluginPath, 'utf8');
 const buildScript = path.join(ROOT, 'scripts', 'build.mjs');
 const eslintBin = path.join(ROOT, 'node_modules', 'eslint', 'bin', 'eslint.js');
 const tscBin = path.join(ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
+const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 function loadPlugin(context = {}) {
   return vm.runInNewContext(pluginSource, context, { filename: 'plugin.js' });
@@ -180,7 +185,8 @@ test('scripts/build.mjs builds plugin.js preserving /**! banner and stripping JS
 
     assert.equal(result.status, 0, result.stderr || result.stdout);
     const built = fs.readFileSync(outFile, 'utf8');
-    assert.match(built, /^\/\*\*![\s\S]*@version 0\.2\.0[\s\S]*\*\//);
+    const escapedVersion = escapeRegExp(pkg.version);
+    assert.match(built, new RegExp(`^/\\*\\*![\\s\\S]*@version ${escapedVersion}[\\s\\S]*\\*/`));
     assert.doesNotMatch(built, /\/\/\/ <reference/);
     assert.doesNotMatch(built, /noinspection/);
     assert.doesNotMatch(built, /@param/);
@@ -727,6 +733,129 @@ test('buildPlugin defaults trailingComma to none when .prettierrc is absent', as
       0,
       `ESLint (ecmaVersion: 5) must accept built bundle:\n${eslintResult.stdout}${eslintResult.stderr}`
     );
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('assertSafeOutputPath and buildPlugin resolve and write to canonical realOutput targets', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pgmmv-build-realout-'));
+  try {
+    const realRoot = fs.realpathSync(tempRoot);
+    const inputPath = path.join(realRoot, 'plugin.js');
+    const distDir = path.join(realRoot, 'dist');
+    const canonicalSubdir = path.join(distDir, 'canonical-target');
+    fs.mkdirSync(canonicalSubdir, { recursive: true });
+    fs.writeFileSync(
+      path.join(realRoot, 'package.json'),
+      JSON.stringify({ name: '@kidthales/realout-plugin', version: '0.2.0' }),
+      'utf8'
+    );
+    fs.writeFileSync(inputPath, '/**!\n * @license MIT\n */\n// strip me\n(function () { return {}; })();\n', 'utf8');
+
+    const symlinkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const distAlias = path.join(distDir, 'alias-target');
+    fs.symlinkSync(canonicalSubdir, distAlias, symlinkType);
+
+    const nonCanonicalOutput = path.join(distAlias, 'nested', '..', 'sub', 'bundle.js');
+    const expectedRealOutput = path.join(canonicalSubdir, 'sub', 'bundle.js');
+
+    const safeOut = assertSafeOutputPath({
+      rootDir: tempRoot,
+      inputPath,
+      distDir,
+      outputPath: nonCanonicalOutput
+    });
+    assert.equal(safeOut, expectedRealOutput);
+
+    const builtOut = await buildPlugin({
+      rootDir: tempRoot,
+      cwd: realRoot,
+      outputArg: path.join('dist', 'alias-target', 'nested', '..', 'sub', 'bundle.js')
+    });
+    assert.equal(builtOut, expectedRealOutput);
+    assert.equal(fs.existsSync(expectedRealOutput), true);
+    const built = fs.readFileSync(expectedRealOutput, 'utf8');
+    assert.match(built, /@license MIT/);
+    assert.doesNotMatch(built, /strip me/);
+
+    const rootAlias = path.join(tempRoot, 'root-alias-parent');
+    fs.mkdirSync(rootAlias, { recursive: true });
+    const symlinkedRoot = path.join(rootAlias, 'linked-root');
+    const targetProject = path.join(realRoot, 'target-project');
+    fs.mkdirSync(targetProject, { recursive: true });
+    fs.writeFileSync(
+      path.join(targetProject, 'package.json'),
+      JSON.stringify({ name: '@kidthales/linked-root-plugin', version: '1.0.0' }),
+      'utf8'
+    );
+    fs.writeFileSync(path.join(targetProject, 'plugin.js'), '/**! @license MIT */\nvar x = 1;\n', 'utf8');
+    fs.symlinkSync(targetProject, symlinkedRoot, symlinkType);
+
+    const defaultOut = await buildPlugin({ rootDir: symlinkedRoot, cwd: symlinkedRoot });
+    assert.equal(defaultOut, path.join(targetProject, 'dist', 'linked-root-plugin-v1.0.0.js'));
+    assert.equal(fs.existsSync(defaultOut), true);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('stripComments and buildPlugin split merged CommentBlock ranges and preserve secondary banners with leading trivia', async () => {
+  const input = [
+    '/**',
+    ' * @description strip leading',
+    ' *//**!',
+    ' * @license MIT',
+    ' *//**',
+    ' * @description strip trailing',
+    ' */',
+    '  /**',
+    ' * @description strip indented',
+    ' *//**!',
+    ' * @copyright 2026',
+    ' */',
+    '/**',
+    ' * @description strip spaced',
+    ' */   /**!',
+    ' * @preserve spaced-banner',
+    ' */',
+    '/**',
+    ' * @description strip newline',
+    ' */',
+    '  /*! @preserve newline-banner */',
+    'var x = 1;'
+  ].join('\n');
+
+  const stripped = stripComments(input);
+  assert.doesNotMatch(stripped, /@description strip leading/);
+  assert.doesNotMatch(stripped, /@description strip trailing/);
+  assert.doesNotMatch(stripped, /@description strip indented/);
+  assert.doesNotMatch(stripped, /@description strip spaced/);
+  assert.doesNotMatch(stripped, /@description strip newline/);
+  assert.match(stripped, /@license MIT/);
+  assert.match(stripped, /@copyright 2026/);
+  assert.match(stripped, /@preserve spaced-banner/);
+  assert.match(stripped, /@preserve newline-banner/);
+  assert.match(stripped, /var x = 1;/);
+
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pgmmv-build-merged-trivia-'));
+  try {
+    const realRoot = fs.realpathSync(tempRoot);
+    fs.writeFileSync(
+      path.join(realRoot, 'package.json'),
+      JSON.stringify({ name: '@kidthales/merged-trivia-plugin', version: '0.2.0' }),
+      'utf8'
+    );
+    fs.writeFileSync(path.join(realRoot, 'plugin.js'), input, 'utf8');
+
+    const outPath = await buildPlugin({ rootDir: realRoot, cwd: realRoot });
+    const built = fs.readFileSync(outPath, 'utf8');
+    assert.doesNotMatch(built, /@description strip/);
+    assert.match(built, /@license MIT/);
+    assert.match(built, /@copyright 2026/);
+    assert.match(built, /@preserve spaced-banner/);
+    assert.match(built, /@preserve newline-banner/);
+    assert.match(built, /var x = 1;/);
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
