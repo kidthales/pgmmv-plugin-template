@@ -338,7 +338,7 @@ test('stripComments preserves ES5.1 §7.3 LineTerminator boundaries across CR, L
   assert.equal(stripComments('var a = 1;\u2029'), 'var a = 1;\u2029');
 });
 
-test('stripComments rescans template literal braces and regex literals without stripping content', () => {
+test('stripComments preserves template literal interpolations and regex literals via Babel AST comment spans', () => {
   const input = [
     'var a = `head ${ { k: 1 /* strip */ } } /* keep */ // keep`;',
     'var b = `m1 ${1} /* keep1 */ ${ `nested ${2} /* keep2 */` } // keep3`;',
@@ -410,7 +410,7 @@ test('stripComments and buildPlugin handle division after contextual/future-rese
   }
 });
 
-test('stripComments still rescans regex literals after for-of, async await, and generator yield', () => {
+test('stripComments preserves regex literals after for-of, async await, and generator yield via Babel AST comment spans', () => {
   const input = [
     'for (var x of /a\\/\\*keep\\*\\//g) {} /* strip */',
     'async function f() { return await /b\\/\\*keep\\*\\//g; /* strip */ }',
